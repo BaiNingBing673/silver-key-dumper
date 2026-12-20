@@ -1,0 +1,22 @@
+# Build & packaging outputs
+build/
+dist/
+*.exe
+*.spec
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Extracted keys & runtime outputs (never commit keys or assets)
+keydumper-out/
+*.bin
+
+# Optional local branding assets (game character artwork kept local)
+assets/gratia.png
+assets/gratia.ico
+
+# IDE / OS
+.vscode/
+.vs/
+.DS_Store
+Thumbs.db
