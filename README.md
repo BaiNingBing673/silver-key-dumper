@@ -61,14 +61,19 @@ Outputs `keybf.exe` and `dist\SilverKeyDumper.exe`.
 
 ## Using Outputs in FModel
 
-1. **Add Game → UE 5.4** (do **not** select a legacy/CBT Silver Palace profile).
-2. **Directory:** point to your consolidated Paks folder (or `SilverPalace\Content\Paks`).
+1. **Use FModel built `2026-12-14+` (`394a244` / CUE4Parse `cdfa8a2` or newer) and select `Silver Palace` (`GAME_SilverPalace`).**
+   - Current `GAME_SilverPalace` uses standard AES-256-ECB (not the closed-beta Blake3+XOR crypto) and handles Silver Palace's extra `8` bytes in `FIoContainerHeader` plus custom mesh/material layouts needed to export models.
+   - Plain `UE 5.4` (`GAME_UE5_4`) can mount directory indices, but fails on asset open/export with `ParserException: Invalid bool value (19)` in `ContainerHeader` on `pakchunk >= 2`.
+   - Older pre-`2026-12-14` FModel builds lack the release `GAME_SilverPalace` update.
+2. **Directory:** point FModel to `...\SilverPalace\Content\Paks`, a specific `...\SilverPalace\Saved\PersistentDownloadDir\Paks\<patch>\` folder, or a consolidated hardlink directory of `SilverPalace\` `.pak`/`.utoc`/`.ucas` files (do **not** include Chromium CEF3 `.pak` files from `Engine\Binaries\ThirdParty\CEF3\`).
 3. **Settings → Endpoint Configuration → AES:**
-   - **Type:** Dynamic (custom URL)
-   - **URL:** `file:///.../keydumper-out/aes_endpoint.json` (or host your own raw endpoint)
-   - **Expression:** `$[*]`
-4. Open **AES Manager → Refresh**, then reload archives (`F5`).
+   - **Type:** `Dynamic` (custom URL)
+   - **URL:** `file:///.../keydumper-out/aes_endpoint.json` (or host your own raw endpoint; pre-extracted key lists are maintained separately in [silver-palace-keys](https://github.com/BaiNingBing673/silver-palace-keys))
+   - **Expression (JSONPath):** `$[*]`
+4. Open **Directory → AES → Refresh**, then press **`F5`** to reload archives.
    - Or paste keys manually from `keys.txt` (`<file> | <GUID> | <key>`).
+
+*(Note: 4 environment patches such as `pakchunk27AA`/`27AB`/`27BB` `_P.utoc` have mount-point strings of 136–151 chars, exceeding CUE4Parse's `MAX_MOUNTPOINT_TEST_LENGTH = 128` check, so FModel may still mark those 4 red even though the keys verify cleanly in `SilverKeyDumper`.)*
 
 ---
 
