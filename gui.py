@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import ctypes
 import os
 import queue
@@ -19,6 +20,13 @@ try:
 except ImportError:
     Image = None  # type: ignore[assignment]
     ImageTk = None  # type: ignore[assignment]
+
+from silver_dumper.git_publisher import (
+    PublishResult,
+    load_local_config,
+    publish_keychain_outputs,
+    save_local_config_if_exists,
+)
 
 from silver_dumper.ue_crypto import (
     ZERO_GUID,
@@ -214,11 +222,13 @@ class FlatButton(tk.Button):
 
 
 class SilverKeyDumperApp:
-    def __init__(self, root: tk.Tk) -> None:
+    def __init__(self, root: tk.Tk, auto_mode: bool = False) -> None:
         self.root = root
+        self.auto_mode = auto_mode
+        self.exit_code = 0
         self.root.title("Silver Key Dumper - personal research build")
-        self.root.geometry("940x650")
-        self.root.minsize(860, 580)
+        self.root.geometry("940x670")
+        self.root.minsize(860, 600)
         self.root.configure(bg=C_BG)
 
         self._logo_photo: Optional[ImageTk.PhotoImage] = None
@@ -229,7 +239,11 @@ class SilverKeyDumperApp:
 
         self.admin_ok = is_admin()
         self.detected_pid: Optional[int] = None
-        self.agreed_var = tk.BooleanVar(value=False)
+        self.agreed_var = tk.BooleanVar(value=bool(auto_mode))
+        local_cfg = load_local_config()
+        self.auto_push_var = tk.BooleanVar(
+            value=True if auto_mode else bool(local_cfg.get("auto_push", False))
+        )
 
         initial_game = _find_default_game_dir()
         initial_paks = (
@@ -475,7 +489,24 @@ class SilverKeyDumperApp:
             highlightthickness=0,
             cursor="hand2",
         )
-        self.chk_agree.pack(anchor=tk.W, pady=(0, 8))
+        self.chk_agree.pack(anchor=tk.W, pady=(0, 4))
+
+        self.chk_auto_push = tk.Checkbutton(
+            ctrl,
+            text="Auto-push to silver-palace-keys after dump",
+            variable=self.auto_push_var,
+            command=self._on_toggle_auto_push,
+            bg=C_CARD,
+            fg=C_MUTED,
+            activebackground=C_CARD,
+            activeforeground=C_TEXT,
+            selectcolor=C_INPUT,
+            font=("Segoe UI", 9),
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self.chk_auto_push.pack(anchor=tk.W, pady=(0, 8))
 
         btn_row = tk.Frame(ctrl, bg=C_CARD)
         btn_row.pack(fill=tk.X)
@@ -580,9 +611,9 @@ class SilverKeyDumperApp:
         tag = None
         if any(k in msg for k in ("ERROR", "FAILED", "MISSING", "not found")):
             tag = "err"
-        elif any(k in msg for k in ("HIT", "Wrote:", "Detected", "confirmed", "Auto-detected")):
+        elif any(k in msg for k in ("HIT", "Wrote:", "Detected", "confirmed", "Auto-detected", "Pushed ", "Published ")):
             tag = "ok"
-        elif msg.startswith("===") or msg.startswith("Game build:"):
+        elif msg.startswith("===") or msg.startswith("Game build:") or "No changes" in msg or "GitHub push skipped" in msg:
             tag = "gold"
 
         self.txt_log.configure(state=tk.NORMAL)
@@ -594,7 +625,26 @@ class SilverKeyDumperApp:
         self.txt_log.see(tk.END)
         self.txt_log.configure(state=tk.DISABLED)
 
+    def _on_toggle_auto_push(self) -> None:
+        save_local_config_if_exists({"auto_push": bool(self.auto_push_var.get())})
+
+    def _finish_auto(self, code: int) -> None:
+        self.exit_code = code
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
     def _on_startup_dialogs(self) -> None:
+        if self.auto_mode:
+            self._update_buttons()
+            self._log("[--auto] Running automatic Detect -> Dump -> Verify -> Push pipeline...")
+            if not self.admin_ok:
+                self._log("ERROR: [--auto] Administrator privileges required for ReadProcessMemory.")
+                self.root.after(800, lambda: self._finish_auto(1))
+                return
+            self._on_dump_keys()
+            return
         self._show_disclaimer_dialog()
 
     def _show_disclaimer_dialog(self) -> None:
@@ -834,30 +884,41 @@ class SilverKeyDumperApp:
                     pass
 
     def _on_dump_keys(self) -> None:
+        def abort_or_alert(title: str, msg: str, warn: bool = True) -> None:
+            self._log(f"ERROR: {msg}")
+            if self.auto_mode:
+                self.root.after(800, lambda: self._finish_auto(1))
+            elif warn:
+                messagebox.showwarning(title, msg)
+            else:
+                messagebox.showerror(title, msg)
+
         if not self.agreed_var.get():
-            messagebox.showwarning("Disclaimer", f"Please check:\n{DISCLAIMER_TEXT}")
+            abort_or_alert("Disclaimer", f"Please check:\n{DISCLAIMER_TEXT}")
             return
 
         if not self.admin_ok:
-            if messagebox.askyesno(
+            if not self.auto_mode and messagebox.askyesno(
                 "Administrator Required",
                 "Reading game process memory requires Administrator privileges.\n"
                 "Relaunch Silver Key Dumper as Administrator (UAC) now?",
             ):
                 self._on_relaunch_admin()
+            elif self.auto_mode:
+                abort_or_alert("Administrator Required", "Administrator privileges required for --auto mode.", warn=False)
             return
 
         self._on_detect_game(silent=False)
         if self.detected_pid is None:
-            messagebox.showwarning(
+            abort_or_alert(
                 "Game Not Found",
-                f"{TARGET_PROCESS} was not found.\nStart Silver Palace, log in to the game world, and try again.",
+                f"{TARGET_PROCESS} was not found. Start Silver Palace, log in to the game world, and try again.",
             )
             return
 
         paks_dir = self.paks_dir_var.get().strip()
         if not os.path.isdir(paks_dir):
-            messagebox.showerror("Invalid Paks Folder", f"Paks folder does not exist:\n{paks_dir}")
+            abort_or_alert("Invalid Paks Folder", f"Paks folder does not exist: {paks_dir}", warn=False)
             return
 
         ref_utoc = self.ref_utoc_var.get().strip()
@@ -865,6 +926,9 @@ class SilverKeyDumperApp:
             ref_utoc = find_reference_utoc(paks_dir) or ""
             if ref_utoc:
                 self.ref_utoc_var.set(ref_utoc)
+            elif self.auto_mode:
+                abort_or_alert("Missing Reference .utoc", "No encrypted reference .utoc found for --auto mode.", warn=False)
+                return
             else:
                 self._browse_ref_utoc()
                 ref_utoc = self.ref_utoc_var.get().strip()
@@ -873,21 +937,22 @@ class SilverKeyDumperApp:
 
         out_dir = self.out_dir_var.get().strip()
         if not out_dir:
-            messagebox.showerror("Invalid Output Folder", "Please select an output folder.")
+            abort_or_alert("Invalid Output Folder", "Please select an output folder.", warn=False)
             return
 
         keybf_exe = _resource_path("keybf.exe")
         if not os.path.isfile(keybf_exe):
-            messagebox.showerror("Missing Binary", f"Bundled keybf.exe not found at:\n{keybf_exe}")
+            abort_or_alert("Missing Binary", f"Bundled keybf.exe not found at: {keybf_exe}", warn=False)
             return
 
         self._cancel_event.clear()
         self.progress_var.set(0.0)
         self.pct_var.set("0.0%")
         self.stage_var.set("Starting...")
+        auto_push = bool(self.auto_push_var.get())
         self._worker = threading.Thread(
             target=self._run_pipeline,
-            args=(self.detected_pid, self.game_dir_var.get().strip(), paks_dir, ref_utoc, out_dir, keybf_exe),
+            args=(self.detected_pid, self.game_dir_var.get().strip(), paks_dir, ref_utoc, out_dir, keybf_exe, auto_push),
             daemon=True,
         )
         self._update_buttons()
@@ -964,6 +1029,7 @@ class SilverKeyDumperApp:
         ref_utoc: str,
         out_dir: str,
         keybf_exe: str,
+        auto_push: bool = False,
     ) -> None:
         try:
             q = self._ui_queue
@@ -1075,8 +1141,23 @@ class SilverKeyDumperApp:
             for p in written:
                 q.put(("log", f"Wrote: {p}"))
 
+            pub_res: Optional[PublishResult] = None
+            if auto_push:
+                q.put(("progress", 99.0, "Pushing keys to BaiNingBing673/silver-palace-keys..."))
+                ver_tag = (
+                    build_info.get("version_txt")
+                    or build_info.get("package_version")
+                    or build_info.get("display")
+                    or "unknown"
+                )
+                pub_res = publish_keychain_outputs(
+                    output_dir=out_dir,
+                    build_version=ver_tag,
+                    log_cb=lambda m: q.put(("log", m)),
+                )
+
             q.put(("progress", 100.0, "Completed"))
-            q.put(("done", result, out_dir))
+            q.put(("done", result, out_dir, pub_res))
         except Exception as exc:
             self._ui_queue.put(("error", str(exc)))
 
@@ -1095,33 +1176,51 @@ class SilverKeyDumperApp:
                     self.stage_var.set("Cancelled")
                     self._log("Scan cancelled by user.")
                     self._update_buttons()
+                    if self.auto_mode:
+                        self.root.after(800, lambda: self._finish_auto(1))
                 elif kind == "error":
                     self.stage_var.set("Failed")
                     self._log(f"ERROR: {item[1]}")
                     self._update_buttons()
-                    messagebox.showerror("Dump Failed", item[1])
+                    if self.auto_mode:
+                        self.root.after(1000, lambda: self._finish_auto(1))
+                    else:
+                        messagebox.showerror("Dump Failed", item[1])
                 elif kind == "done":
-                    result, out_dir = item[1], item[2]
+                    result, out_dir, pub_res = item[1], item[2], item[3]
                     self._update_buttons()
-                    messagebox.showinfo(
-                        "Dump Complete",
-                        f"Exported to:\n{out_dir}\n\n"
-                        f"Total archives: {result.total_archives}\n"
-                        f"Verified encrypted: {result.verified_count}\n"
-                        f"Unencrypted: {result.unencrypted_count}\n"
-                        f"Unique dynamic keys: {len(result.dynamic_entries)}\n"
-                        f"Missing: {len(result.missing_archives)} | Failed: {len(result.failed_archives)}",
-                    )
+                    if self.auto_mode:
+                        exit_c = 1 if (pub_res and pub_res.status == "error") else 0
+                        self._log(f"[--auto] Pipeline finished (exit_code={exit_c}). Closing...")
+                        self.root.after(1200, lambda c=exit_c: self._finish_auto(c))
+                    else:
+                        push_line = f"\nGitHub push: {pub_res.message}" if pub_res is not None else ""
+                        messagebox.showinfo(
+                            "Dump Complete",
+                            f"Exported to:\n{out_dir}\n\n"
+                            f"Total archives: {result.total_archives}\n"
+                            f"Verified encrypted: {result.verified_count}\n"
+                            f"Unencrypted: {result.unencrypted_count}\n"
+                            f"Unique dynamic keys: {len(result.dynamic_entries)}\n"
+                            f"Missing: {len(result.missing_archives)} | Failed: {len(result.failed_archives)}"
+                            f"{push_line}",
+                        )
         except queue.Empty:
             pass
         self.root.after(50, self._poll_queue)
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--auto", action="store_true", help="Run Detect -> Dump -> Verify -> Push -> Exit automatically")
+    args, _ = parser.parse_known_args()
+
     _enable_dpi_awareness()
     root = tk.Tk()
-    SilverKeyDumperApp(root)
+    app = SilverKeyDumperApp(root, auto_mode=bool(args.auto))
     root.mainloop()
+    if args.auto and app.exit_code != 0:
+        sys.exit(app.exit_code)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,98 @@
+name: Build and Release SilverKeyDumper
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag for manual dispatch (defaults to build-<run_number>)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        shell: powershell
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Setup MSYS2 MinGW-w64 GCC
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+
+      - name: Add MinGW-w64 bin to PATH and verify GCC
+        shell: msys2 {0}
+        run: |
+          cygpath -w /mingw64/bin >> "$GITHUB_PATH"
+          gcc --version
+
+      - name: Build keybf.exe and SilverKeyDumper.exe
+        shell: powershell
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\build.ps1
+
+      - name: Verify build artifacts and self-test keybf.exe
+        shell: powershell
+        run: |
+          if (-not (Test-Path "keybf.exe")) { throw "keybf.exe missing!" }
+          if (-not (Test-Path "dist\SilverKeyDumper.exe")) { throw "dist\SilverKeyDumper.exe missing!" }
+          $out = & .\keybf.exe test ("00" * 32) ("00" * 16)
+          if ($LASTEXITCODE -ne 0 -or $out.Trim().Length -ne 32) {
+            throw "keybf.exe self-test failed: $out"
+          }
+          Get-Item "keybf.exe", "dist\SilverKeyDumper.exe" | Select-Object Name, Length
+
+      - name: Package SilverKeyDumper-win64.zip
+        shell: powershell
+        run: |
+          Compress-Archive -Path "dist\SilverKeyDumper.exe", "README.md", "LICENSE" -DestinationPath "SilverKeyDumper-win64.zip" -Force
+          Get-FileHash "SilverKeyDumper-win64.zip", "dist\SilverKeyDumper.exe" -Algorithm SHA256 | Format-Table -AutoSize
+
+      - name: Resolve release tag
+        id: release_meta
+        shell: powershell
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+            $pre = "false"
+          } elseif ("${{ inputs.tag }}" -ne "") {
+            $tag = "${{ inputs.tag }}"
+            $pre = "true"
+          } else {
+            $tag = "build-${{ github.run_number }}"
+            $pre = "true"
+          }
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "prerelease=$pre" >> $env:GITHUB_OUTPUT
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          name: Silver Key Dumper ${{ steps.release_meta.outputs.tag }}
+          prerelease: ${{ steps.release_meta.outputs.prerelease }}
+          generate_release_notes: true
+          files: |
+            SilverKeyDumper-win64.zip
+            dist/SilverKeyDumper.exe

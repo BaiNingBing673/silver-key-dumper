@@ -7,8 +7,9 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# Extracted keys & runtime outputs (never commit keys or assets)
+# Extracted keys, local secrets & runtime outputs (never commit keys, tokens, or assets)
 keydumper-out/
+config.local.json
 *.bin
 
 # Optional local branding assets (game character artwork kept local)
