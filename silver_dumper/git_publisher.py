@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -58,12 +59,28 @@ def save_local_config_if_exists(updates: dict[str, Any], config_path: Optional[s
 
 
 def resolve_github_token(config_path: Optional[str] = None) -> str:
-    """Read GitHub PAT from GITHUB_TOKEN env var first, then config.local.json."""
+    """Read GitHub PAT from GITHUB_TOKEN env var, config.local.json, or `gh auth token`."""
     env_tok = os.environ.get("GITHUB_TOKEN", "").strip()
     if env_tok:
         return env_tok
     cfg = load_local_config(config_path)
-    return str(cfg.get("github_token", "")).strip()
+    cfg_tok = str(cfg.get("github_token", "")).strip()
+    if cfg_tok:
+        return cfg_tok
+    try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        res = subprocess.run(
+            ["gh", "auth", "token"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=flags,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    except Exception:
+        pass
+    return ""
 
 
 @dataclass
